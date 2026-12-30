@@ -130,7 +130,7 @@ See [Driver Display](docs/driver-display.md) for the full UDS diagnostic protoco
 | **AVAS volume control** | Hardcoded in MCU, PROMPT_VOLUME_LEVEL doesn't affect it |
 | **Cluster theme/skin changes** | AutoContainer service throws "no AutoContainerNative" in single-OS mode (`fission_single_os=1`) |
 | **Cluster debug commands** | Day/night, classic/tech, FPS, skins — all require AutoContainer (blocked) |
-| **BYDAutoInstrumentDevice API** | Requires `BYDAUTO_INSTRUMENT_COMMON/SET` permissions — shell UID 2000 blocked |
+| **BYDAutoInstrumentDevice API** | Requires `BYDAUTO_INSTRUMENT_COMMON/SET` permissions — shell UID 2000 blocked. **But** an ADB `app_process` with a permission-wrapped `Context` reaches it with no root: the call screen opens and **live numbers render** on the call timer (free text does not). See [Driver Display](docs/driver-display.md#on-car-results-single-os-dolphin-instrument-device-reachable-from-adb) |
 | **Custom lock/power-on sounds** | MCU firmware rejects the commands |
 | **Horn** | Hardware relay, not software controllable |
 | **Hazard light flash** | MCU GUID gate — MCU accepts SPI transport (result=0) but silently drops remote control commands without cloud-authenticated GUID registered. MCU brought online via `setInt(1005, 0xAA00004A, 1)` (mMCUStatus=1 confirmed). Frame format fully decoded via Ghidra. Final barrier: GUID only available in cloudmanager process memory (root). |

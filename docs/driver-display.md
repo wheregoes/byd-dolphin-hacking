@@ -452,6 +452,87 @@ or the CAN simulation may not affect the cluster in single-OS mode.
 - **Root + remount /system**: replace `cluster_theme1.rcc`/`cluster_theme2.rcc`
   - Requires root (user chose not to root)
 
+## On-car results: single-OS Dolphin, instrument device reachable from ADB
+
+> Contributed by @myzenon. One car, tested **parked in P**: Thai-market BYD Dolphin,
+> DiLink 3.0, Android 10, CANFD, firmware `13.1.32.2605010.1`, `fission_single_os=1`.
+> Writes to the cluster were display-only and auto-cleared; no raw CAN, no UDS, no
+> fault/warning-light channels. These correct and extend the "blocked without root" note above.
+
+### The `BYDAUTO_INSTRUMENT_*` permission check can be satisfied from an ADB process
+
+`InstrumentDeviceTest.java` above fails at `getInstance()` because
+`Context.enforceCallingOrSelfPermission(...)` throws for the `BYDAUTO_INSTRUMENT_*`
+permissions. That enforcement runs **in the caller's own process**, not in a remote
+service. Wrapping the system `Context` so it returns `PERMISSION_GRANTED` for any
+`android.permission.BYDAUTO_*` lets `getInstance()` succeed, and the device's
+`send*` methods then reach the MCU — from an `app_process` started over ADB, **no root**:
+
+```java
+// ContextWrapper over the system context; grant only BYDAUTO_* locally.
+boolean car(String p){ return p != null && p.startsWith("android.permission.BYDAUTO_"); }
+@Override public void enforceCallingOrSelfPermission(String p, String m){
+    if (!car(p)) super.enforceCallingOrSelfPermission(p, m);      // let normal perms behave
+}
+@Override public int checkCallingOrSelfPermission(String p){
+    return car(p) ? PackageManager.PERMISSION_GRANTED : super.checkCallingOrSelfPermission(p);
+}
+```
+
+Caveat: `app_process` runs as UID 2000 but is handed a **system context**. Whether an
+**ordinary installed app** (its own UID, its own context) gets the same result is **not
+yet confirmed** — all results below are via `app_process`.
+
+### What the cluster actually rendered (and what it ignored)
+
+| Channel | API used | Rendered on the driver display? |
+|---|---|---|
+| Call page (calling / incoming / talking) | `BYDAutoSettingDevice.setBTCallState(1/2/3)` | **Yes** — opens the real call screen; `sendCallState`/`sendCallInfo` alone show nothing |
+| Call timer `HH:MM:SS` | `sendCallTime(h,m,s)` — `0–99 / 0–59 / 0–59` | **Yes**, and it updates **live** |
+| Caller name (text) | `sendCallInfo(utf16le)` | No — only the fixed localized labels are drawn |
+| Caller location (text) | phone device `0x19801010` | No |
+| Song title (text) | `0x43FB1008`, with source/state asserted and resent | No (API returns ok) |
+| Three-line lyrics | `sendThreeLineLyrics(...)` | **Method absent** on this firmware (`NoSuchMethodException`) |
+| Next road name | `sendNextPathName` / AmapService broadcast | No — parsed, logged "send to independent CAN", nothing shown |
+| Radio info (text) | `sendRadioInfo(utf16le)` | No |
+| Camera speed-limit sign value | `0x23A00010` | Refused by MCU (`-2147482648`) |
+
+**Keeping a value on screen.** The talking-call page auto-hides after ~5 s but keeps the
+last value. Restarting the call state every ~4 s — `setBTCallState(5)`, wait ~150 ms,
+`setBTCallState(3)` — holds the page open while `sendCallTime` keeps updating. Just
+re-sending state `3` does **not** hold it. Verified over a 16 s run.
+
+**Pattern.** The cluster ECU renders **known numeric/enum fields and fixed localized
+labels**; it does not paint arbitrary strings pushed over these channels. So the usable
+surface is a **numeric** field (the call timer), not a text field.
+
+**Why `fission_single_os=1` does not block this.** `sendCallInfo` / `sendCallTime` /
+`sendCallState` + `setBTCallState` are exactly what BYD's own Bluetooth app uses to drive
+the call display; there is no single/dual-OS branch on that path. The flag only gates the
+**AutoContainer** picture/map bridge (which stays dead here, as the doc already says). All
+`BYDAutoInstrumentDevice` text/number channels share that one transport.
+
+### `fission_screencap -d 1` captured the centre screen, not the cluster
+
+On this car, `fission_screencap -d 1 -p <file>` produced a **1920×1080** image of the
+**centre touchscreen**, not the driver display. The doc presents `-d 1` as a cluster
+capture; flagging that it may not be, at least on this firmware.
+
+### Full reverse-engineering reference (this PR)
+
+| Doc | Contents |
+|---|---|
+| [cluster-channel-inventory.md](cluster-channel-inventory.md) | All 786 `BYDAutoInstrumentDevice` channels — methods, hex IDs, enums, direction; numeric/enum/text/**fault** classes. Fault/warning-light ranges are a **NEVER-WRITE denylist**. |
+| [cluster-text-channels.md](cluster-text-channels.md) | The text (String/byte[]) channels and which are free-text vs enum-coded |
+| [cluster-qt-receiver.md](cluster-qt-receiver.md) | Receiver-side RE: how the Qt renderer takes data, which fields are genuine free text vs enum codes |
+| [cluster-zmq-transport.md](cluster-zmq-transport.md) | The CZMQ sockets, message format, and single-OS reachability |
+| [cluster-media-text-replication.md](cluster-media-text-replication.md) | Media/lyrics/road recipes reconstructed from working OSS projects (DiPlay, FuoEvolve, Destroyer) |
+| [cluster-can-feasibility.md](cluster-can-feasibility.md) | Whether the cluster can be driven directly over CAN (verdict: no, MCU-side map) |
+| [cluster-icar-instrument.md](cluster-icar-instrument.md) | `ICarInstrumentService` surface (theme/nav-mode/brightness only) |
+| [cluster-debug-app.md](cluster-debug-app.md) | ClusterDebug opcodes — empty-payload toggles, firmware-variant-dependent |
+| [cluster-themestore.md](cluster-themestore.md) | BydThemeStore / skin API and why it's single-OS blocked on this trim |
+| [cluster-prior-art.md](cluster-prior-art.md) | Other models/projects: what works where, and the deciding variable |
+
 ## Conclusion
 
 The driver display (instrument cluster) on the BYD Dolphin DiLink 3.0 is
